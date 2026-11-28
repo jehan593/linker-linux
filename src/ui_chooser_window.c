@@ -210,6 +210,19 @@ static void reload_browsers(GtkWidget *window) {
 
 static void on_browser_row_click(GtkButton *btn, gpointer user_data) {
     GtkWidget *window = GTK_WIDGET(user_data);
+
+    /* Nested private button sits inside the row button; ignore row activation when
+     * the click actually targeted the private button. */
+    GtkWidget *private_btn = g_object_get_data(G_OBJECT(btn), "private-button");
+    if (private_btn) {
+        GdkEvent *ev = gtk_get_current_event();
+        if (ev) {
+            GtkWidget *ew = gtk_get_event_widget(ev);
+            gdk_event_free(ev);
+            if (ew && (ew == private_btn || gtk_widget_is_ancestor(ew, private_btn))) return;
+        }
+    }
+
     BrowserListItem *item = g_object_get_data(G_OBJECT(btn), "browser-item");
     GtkWidget *toast_host = g_object_get_data(G_OBJECT(window), "toast-host");
     gchar *url = current_url_text(window);
@@ -243,19 +256,33 @@ static void open_private_browser(GtkWidget *window, BrowserListItem *item) {
 }
 
 static gboolean on_private_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data) {
+    if (event->button != GDK_BUTTON_PRIMARY) return FALSE;
     GtkWidget *window = GTK_WIDGET(user_data);
-    /* Nested button inside row button: handle directly and stop propagation. */
-    if (event->button == GDK_BUTTON_PRIMARY) {
-        BrowserListItem *item = g_object_get_data(G_OBJECT(widget), "browser-item");
-        open_private_browser(window, item);
-    }
+    BrowserListItem *item = g_object_get_data(G_OBJECT(widget), "browser-item");
+    open_private_browser(window, item);
     return TRUE;
 }
 
-static void on_private_clicked(GtkButton *btn, gpointer user_data) {
+static gboolean on_row_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data) {
+    if (event->button != GDK_BUTTON_PRIMARY) return FALSE;
     GtkWidget *window = GTK_WIDGET(user_data);
-    BrowserListItem *item = g_object_get_data(G_OBJECT(btn), "browser-item");
-    open_private_browser(window, item);
+    GtkWidget *private_btn = g_object_get_data(G_OBJECT(widget), "private-button");
+    if (!private_btn || !gtk_widget_get_visible(private_btn)) return FALSE;
+
+    GtkWidget *event_widget = gtk_get_event_widget((GdkEvent *) event);
+    if (!event_widget) return FALSE;
+    gint bx = 0, by = 0;
+    if (!gtk_widget_translate_coordinates(event_widget, private_btn,
+                                          (gint) event->x, (gint) event->y, &bx, &by))
+        return FALSE;
+    if (bx >= 0 && by >= 0 &&
+        bx < gtk_widget_get_allocated_width(private_btn) &&
+        by < gtk_widget_get_allocated_height(private_btn)) {
+        BrowserListItem *item = g_object_get_data(G_OBJECT(private_btn), "browser-item");
+        open_private_browser(window, item);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 static void on_manage_window_destroy(GtkWidget *manage_window, gpointer user_data) {
@@ -357,6 +384,14 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event, gpoin
         GtkWidget *row = on_private ? row_button : focused;
         GtkWidget *private_btn = g_object_get_data(G_OBJECT(row), "private-button");
 
+        /* Enter/Space on focused private control activates it. */
+        if (on_private && (event->keyval == GDK_KEY_Return || event->keyval == GDK_KEY_KP_Enter ||
+                           event->keyval == GDK_KEY_space || event->keyval == GDK_KEY_KP_Space)) {
+            BrowserListItem *item = g_object_get_data(G_OBJECT(focused), "browser-item");
+            open_private_browser(window, item);
+            return TRUE;
+        }
+
         GtkWidget *browsers_box = g_object_get_data(G_OBJECT(window), "browsers-box");
         if (browsers_box) {
             GList *children = gtk_container_get_children(GTK_CONTAINER(browsers_box));
@@ -455,22 +490,26 @@ static GtkWidget *build_browser_row(GtkWidget *window, const BrowserListItem *it
 
     GtkWidget *private_btn = NULL;
     if (item->private_window_argument && *item->private_window_argument) {
-        private_btn = gtk_button_new();
-        gtk_button_set_relief(GTK_BUTTON(private_btn), GTK_RELIEF_NONE);
-        gtk_style_context_add_class(gtk_widget_get_style_context(private_btn), "flat");
+        /* Use EventBox, not GtkButton: nesting GtkButton inside the row GtkButton
+         * breaks mouse click delivery on GTK3. Keyboard activation is handled in
+         * on_window_key_press. */
+        /* EventBox nested inside row GtkButton; catch button-press before row activates. */
+        private_btn = gtk_event_box_new();
+        gtk_event_box_set_visible_window(GTK_EVENT_BOX(private_btn), FALSE);
+        gtk_event_box_set_above_child(GTK_EVENT_BOX(private_btn), TRUE);
         gtk_style_context_add_class(gtk_widget_get_style_context(private_btn), "icon-button");
         gtk_style_context_add_class(gtk_widget_get_style_context(private_btn), "icon-button-small");
         gtk_widget_set_tooltip_text(private_btn, "Open in a private window");
         atk_object_set_name(gtk_widget_get_accessible(private_btn), "Open in a private window");
         gtk_widget_set_valign(private_btn, GTK_ALIGN_CENTER);
+        gtk_widget_set_halign(private_btn, GTK_ALIGN_CENTER);
         gtk_widget_set_can_focus(private_btn, TRUE);
+        gtk_widget_add_events(private_btn, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
         GtkWidget *private_img = gtk_image_new_from_icon_name("view-private-symbolic", GTK_ICON_SIZE_MENU);
         gtk_container_add(GTK_CONTAINER(private_btn), private_img);
         g_object_set_data(G_OBJECT(private_btn), "browser-item", (gpointer) item);
         g_object_set_data(G_OBJECT(private_btn), "row-button", event_box);
-        /* Prevent the row button from activating when the private button is used. */
         g_signal_connect(private_btn, "button-press-event", G_CALLBACK(on_private_button_press), window);
-        g_signal_connect(private_btn, "clicked", G_CALLBACK(on_private_clicked), window);
         gtk_box_pack_start(GTK_BOX(row), private_btn, FALSE, FALSE, 0);
     }
 
@@ -478,6 +517,7 @@ static GtkWidget *build_browser_row(GtkWidget *window, const BrowserListItem *it
 
     g_object_set_data(G_OBJECT(event_box), "browser-item", (gpointer) item);
     g_object_set_data(G_OBJECT(event_box), "private-button", private_btn);
+    g_signal_connect(event_box, "button-press-event", G_CALLBACK(on_row_button_press), window);
     g_signal_connect(event_box, "clicked", G_CALLBACK(on_browser_row_click), window);
 
     return event_box;
