@@ -2,6 +2,7 @@
 #include "app_identity.h"
 #include "json_min.h"
 #include "util.h"
+#include "private_window.h"
 
 #include <string.h>
 #include <time.h>
@@ -12,6 +13,7 @@ static void browser_list_item_init_defaults(BrowserListItem *item) {
     item->hidden = FALSE;
     item->order_index = 0;
     item->is_custom = FALSE;
+    item->private_window_enabled = FALSE;
 }
 
 void browser_list_item_free(BrowserListItem *item) {
@@ -24,6 +26,9 @@ void browser_list_item_free(BrowserListItem *item) {
     g_free(item->custom_executable_path);
     g_free(item->custom_icon_path);
     g_free(item->extra_arguments);
+    g_free(item->default_arguments);
+    g_free(item->private_window_argument_override);
+    g_free(item->private_window_argument);
     g_free(item);
 }
 
@@ -193,6 +198,46 @@ static gint compare_by_order(gconstpointer a, gconstpointer b) {
     return ia->order_index - ib->order_index;
 }
 
+static gchar *clean_optional(const gchar *value) {
+    if (!value) return NULL;
+    gchar *trimmed = g_strstrip(g_strdup(value));
+    if (!*trimmed) {
+        g_free(trimmed);
+        return NULL;
+    }
+    return trimmed;
+}
+
+static void apply_private_window_fields(BrowserListItem *item, BrowserPrefEntity *pref) {
+    /* default arguments are the system/default extra args before user overrides */
+    item->default_arguments = g_strdup(item->extra_arguments ? item->extra_arguments : "");
+
+    gchar *override = clean_optional(pref ? pref->private_window_argument : NULL);
+    gboolean legacy_none = override && g_ascii_strcasecmp(override, "none") == 0;
+    if (legacy_none) {
+        g_free(override);
+        override = NULL;
+    }
+    item->private_window_argument_override = override;
+
+    const gchar *launch_path = browser_list_item_effective_cmdline(item);
+    gchar *detected = private_window_detect_argument(launch_path, item->system_label);
+    gboolean has_typed_flag = override && *override;
+
+    gboolean enabled;
+    if (pref && pref->private_window_enabled >= 0) {
+        enabled = pref->private_window_enabled != 0;
+    } else {
+        /* Legacy: a previously typed flag counted as opted in. */
+        enabled = has_typed_flag && !legacy_none;
+    }
+    item->private_window_enabled = enabled;
+
+    const gchar *flag = has_typed_flag ? override : detected;
+    item->private_window_argument = (enabled && flag && *flag) ? g_strdup(flag) : NULL;
+    g_free(detected);
+}
+
 /* Merges scanned browsers with prefs, appends custom browsers, and synthesizes
  * order_index for anything not yet persisted. */
 static GPtrArray *merge_with_prefs(GPtrArray *scanned, LinkerData *data, guint *materialized_out) {
@@ -223,6 +268,7 @@ static GPtrArray *merge_with_prefs(GPtrArray *scanned, LinkerData *data, guint *
             g_ptr_array_add(data->browser_prefs, materialized);
             if (materialized_out) (*materialized_out)++;
         }
+        apply_private_window_fields(item, pref);
         g_ptr_array_add(result, item);
     }
     /* Items were moved by reference — free just the container, not the elements. */
@@ -245,6 +291,7 @@ static GPtrArray *merge_with_prefs(GPtrArray *scanned, LinkerData *data, guint *
         item->hidden = pref->hidden;
         item->order_index = pref->order_index;
         item->is_custom = TRUE;
+        apply_private_window_fields(item, pref);
         g_ptr_array_add(result, item);
     }
 

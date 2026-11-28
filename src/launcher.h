@@ -9,4 +9,8 @@
  * spawns asynchronously. Returns FALSE on failure. */
 gboolean launcher_open_browser(const BrowserListItem *item, const gchar *url, GError **error);
 
+/* Like launcher_open_browser, but prepends the browser's private-window argument.
+ * Returns FALSE if the browser has no private-window argument configured. */
+gboolean launcher_open_browser_private(const BrowserListItem *item, const gchar *url, GError **error);
+
 #endif

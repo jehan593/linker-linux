@@ -13,6 +13,8 @@ typedef struct {
     gchar *custom_executable_path;
     gchar *custom_icon_path;
     gchar *extra_arguments;
+    gchar *private_window_argument;  /* user override; NULL/empty = use detected default */
+    gint private_window_enabled;     /* -1 = unset (legacy: enabled if override typed), 0/1 explicit */
     gboolean is_custom;
 } BrowserPrefEntity;
 

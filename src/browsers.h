@@ -15,6 +15,10 @@ typedef struct {
     gchar *custom_executable_path;
     gchar *custom_icon_path;
     gchar *extra_arguments;
+    gchar *default_arguments;            /* system/default extra args before overrides */
+    gchar *private_window_argument_override; /* raw user-typed override, nullable */
+    gchar *private_window_argument;      /* effective flag to launch with, or NULL if disabled/unavailable */
+    gboolean private_window_enabled;
     gboolean hidden;
     gint order_index;
     gboolean is_custom;

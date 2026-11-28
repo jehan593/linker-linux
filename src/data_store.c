@@ -13,6 +13,7 @@ BrowserPrefEntity *browser_pref_entity_new(const gchar *id) {
     e->id = g_strdup(id);
     e->hidden = FALSE;
     e->order_index = 0;
+    e->private_window_enabled = -1; /* unset: legacy behavior derives from override */
     e->is_custom = FALSE;
     return e;
 }
@@ -24,6 +25,7 @@ void browser_pref_entity_free(BrowserPrefEntity *entity) {
     g_free(entity->custom_executable_path);
     g_free(entity->custom_icon_path);
     g_free(entity->extra_arguments);
+    g_free(entity->private_window_argument);
     g_free(entity);
 }
 
@@ -146,6 +148,9 @@ static JsonValue *browser_pref_to_json(const BrowserPrefEntity *e) {
     json_object_set(o, "customExecutablePath", json_new_string(e->custom_executable_path));
     json_object_set(o, "customIconPath", json_new_string(e->custom_icon_path));
     json_object_set(o, "extraArguments", json_new_string(e->extra_arguments));
+    json_object_set(o, "privateWindowArgument", json_new_string(e->private_window_argument));
+    if (e->private_window_enabled >= 0)
+        json_object_set(o, "privateWindowEnabled", json_new_bool(e->private_window_enabled != 0));
     json_object_set(o, "isCustom", json_new_bool(e->is_custom));
     return o;
 }
@@ -160,6 +165,9 @@ static BrowserPrefEntity *browser_pref_from_json(const JsonValue *o) {
     e->custom_executable_path = g_strdup(json_get_string(o, "customExecutablePath", NULL));
     e->custom_icon_path = g_strdup(json_get_string(o, "customIconPath", NULL));
     e->extra_arguments = g_strdup(json_get_string(o, "extraArguments", NULL));
+    e->private_window_argument = g_strdup(json_get_string(o, "privateWindowArgument", NULL));
+    if (json_object_get(o, "privateWindowEnabled"))
+        e->private_window_enabled = json_get_bool(o, "privateWindowEnabled", FALSE) ? 1 : 0;
     e->is_custom = json_get_bool(o, "isCustom", FALSE);
     return e;
 }

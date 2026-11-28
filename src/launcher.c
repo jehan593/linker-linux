@@ -1,7 +1,8 @@
 #include "launcher.h"
 #include "util.h"
 
-gboolean launcher_open_browser(const BrowserListItem *item, const gchar *url, GError **error) {
+static gboolean launch_with_leading_arg(const BrowserListItem *item, const gchar *url,
+                                        const gchar *leading_arg, GError **error) {
     const gchar *base_cmdline = browser_list_item_effective_cmdline(item);
     if (!base_cmdline || !*base_cmdline) {
         g_set_error(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT, "no executable configured for this browser");
@@ -21,6 +22,7 @@ gboolean launcher_open_browser(const BrowserListItem *item, const gchar *url, GE
 
     GPtrArray *final_argv = g_ptr_array_new();
     for (gint i = 0; i < base_argc; i++) g_ptr_array_add(final_argv, base_argv[i]);
+    if (leading_arg && *leading_arg) g_ptr_array_add(final_argv, (gpointer) leading_arg);
     for (gint i = 0; i < extra_argc; i++) g_ptr_array_add(final_argv, extra_argv[i]);
     g_ptr_array_add(final_argv, (gpointer) url);
     g_ptr_array_add(final_argv, NULL);
@@ -34,4 +36,16 @@ gboolean launcher_open_browser(const BrowserListItem *item, const gchar *url, GE
     g_strfreev(base_argv);
     g_strfreev(extra_argv);
     return ok;
+}
+
+gboolean launcher_open_browser(const BrowserListItem *item, const gchar *url, GError **error) {
+    return launch_with_leading_arg(item, url, NULL, error);
+}
+
+gboolean launcher_open_browser_private(const BrowserListItem *item, const gchar *url, GError **error) {
+    if (!item->private_window_argument || !*item->private_window_argument) {
+        g_set_error(error, G_SPAWN_ERROR, G_SPAWN_ERROR_INVAL, "no private window argument configured");
+        return FALSE;
+    }
+    return launch_with_leading_arg(item, url, item->private_window_argument, error);
 }

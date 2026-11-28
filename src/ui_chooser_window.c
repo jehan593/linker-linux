@@ -14,6 +14,7 @@
 /* The browser list shows this many rows without scrolling. */
 #define BROWSER_ROWS_VISIBLE 5
 #define CHOOSER_ROW_SPACING 8
+#define CHOOSER_ROW_HEIGHT 52
 
 /* Locks the URL scroller to a fixed pixel height for `rows` lines of rendered text.
  * Must run after realize: that's the first point the font is resolved. */
@@ -57,6 +58,10 @@ static void update_host_label(GtkWidget *window) {
     g_free(host);
     g_free(url);
 }
+
+static GtkWidget *build_browser_row(GtkWidget *window, const BrowserListItem *item);
+static gboolean fix_scroller_height_idle(gpointer user_data);
+static void reload_browsers(GtkWidget *window);
 
 static void update_save_icon(GtkWidget *window) {
     AppState *state = g_object_get_data(G_OBJECT(window), "state");
@@ -115,9 +120,97 @@ static void on_save_clicked(GtkButton *btn, gpointer user_data) {
     g_free(url);
 }
 
-static void on_browser_row_click(GtkWidget *event_box, gpointer user_data) {
+static gboolean fix_scroller_height_idle(gpointer user_data) {
     GtkWidget *window = GTK_WIDGET(user_data);
-    BrowserListItem *item = g_object_get_data(G_OBJECT(event_box), "browser-item");
+    if (!GTK_IS_WINDOW(window)) return G_SOURCE_REMOVE;
+
+    GtkWidget *browsers_box = g_object_get_data(G_OBJECT(window), "browsers-box");
+    GtkWidget *list_scroller = g_object_get_data(G_OBJECT(window), "list-scroller");
+    GPtrArray *visible = g_object_get_data(G_OBJECT(window), "browsers-list");
+    if (!browsers_box || !list_scroller || !visible || visible->len == 0) return G_SOURCE_REMOVE;
+
+    guint n = MIN(visible->len, BROWSER_ROWS_VISIBLE);
+    gint total = 0;
+    guint i = 0;
+    GList *children = gtk_container_get_children(GTK_CONTAINER(browsers_box));
+    for (GList *l = children; l && i < n; l = l->next, i++) {
+        GtkWidget *row = GTK_WIDGET(l->data);
+        gint h = gtk_widget_get_allocated_height(row);
+        if (h <= 1) {
+            gint min_h = 0, nat_h = 0;
+            gtk_widget_get_preferred_height(row, &min_h, &nat_h);
+            h = MAX(min_h, nat_h);
+        }
+        total += h;
+    }
+    g_list_free(children);
+
+    if (i > 0) {
+        gint gaps = ((gint) i - 1) * CHOOSER_ROW_SPACING;
+        gint height = total + gaps + 4; /* browsers_box margins 2+2 */
+        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(list_scroller), height);
+        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(list_scroller), height);
+    }
+    return G_SOURCE_REMOVE;
+}
+
+static void reload_browsers(GtkWidget *window) {
+    AppState *state = g_object_get_data(G_OBJECT(window), "state");
+    GtkWidget *browsers_box = g_object_get_data(G_OBJECT(window), "browsers-box");
+    GtkWidget *empty_label = g_object_get_data(G_OBJECT(window), "empty-label");
+    GtkWidget *list_scroller = g_object_get_data(G_OBJECT(window), "list-scroller");
+
+    GList *children = gtk_container_get_children(GTK_CONTAINER(browsers_box));
+    for (GList *l = children; l; l = l->next) gtk_widget_destroy(GTK_WIDGET(l->data));
+    g_list_free(children);
+
+    GPtrArray *visible = browsers_get_visible_list(state->data);
+    app_state_save(state, NULL);
+    g_object_set_data_full(G_OBJECT(window), "browsers-list", visible, (GDestroyNotify) browsers_free_list);
+
+    GtkWidget *first_row = NULL;
+    if (visible->len == 0) {
+        gtk_widget_show(empty_label);
+        gtk_widget_hide(list_scroller);
+    } else {
+        gtk_widget_hide(empty_label);
+        gtk_widget_show(list_scroller);
+        for (guint i = 0; i < visible->len; i++) {
+            BrowserListItem *item = g_ptr_array_index(visible, i);
+            GtkWidget *row = build_browser_row(window, item);
+            if (!first_row) first_row = row;
+            gtk_box_pack_start(GTK_BOX(browsers_box), row, FALSE, FALSE, 0);
+        }
+    }
+    g_object_set_data(G_OBJECT(window), "first-row", first_row);
+    gtk_widget_show_all(browsers_box);
+    gtk_widget_set_visible(empty_label, visible->len == 0);
+    gtk_widget_set_visible(list_scroller, visible->len != 0);
+
+    if (visible->len > 0) {
+        guint n = MIN(visible->len, BROWSER_ROWS_VISIBLE);
+        gint total = 0;
+        GList *row_children = gtk_container_get_children(GTK_CONTAINER(browsers_box));
+        guint i = 0;
+        for (GList *l = row_children; l && i < n; l = l->next, i++) {
+            gint min_h = 0, nat_h = 0;
+            gtk_widget_get_preferred_height(GTK_WIDGET(l->data), &min_h, &nat_h);
+            total += MAX(min_h, nat_h);
+        }
+        g_list_free(row_children);
+        if (i > 0) {
+            gint gaps = ((gint) i - 1) * CHOOSER_ROW_SPACING;
+            gint height = total + gaps + 4;
+            gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(list_scroller), height);
+            gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(list_scroller), height);
+        }
+        g_idle_add(fix_scroller_height_idle, window);
+    }
+}
+
+static void on_browser_row_click(GtkButton *btn, gpointer user_data) {
+    GtkWidget *window = GTK_WIDGET(user_data);
+    BrowserListItem *item = g_object_get_data(G_OBJECT(btn), "browser-item");
     GtkWidget *toast_host = g_object_get_data(G_OBJECT(window), "toast-host");
     gchar *url = current_url_text(window);
 
@@ -133,13 +226,81 @@ static void on_browser_row_click(GtkWidget *event_box, gpointer user_data) {
     gtk_widget_destroy(window);
 }
 
+static void open_private_browser(GtkWidget *window, BrowserListItem *item) {
+    GtkWidget *toast_host = g_object_get_data(G_OBJECT(window), "toast-host");
+    gchar *url = current_url_text(window);
+
+    GError *error = NULL;
+    if (!launcher_open_browser_private(item, url, &error)) {
+        g_warning("could not open browser in private window: %s", error ? error->message : "unknown error");
+        toast_host_show(toast_host, "Couldn't open that link");
+        g_clear_error(&error);
+        g_free(url);
+        return;
+    }
+    g_free(url);
+    gtk_widget_destroy(window);
+}
+
+static gboolean on_private_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data) {
+    GtkWidget *window = GTK_WIDGET(user_data);
+    /* Nested button inside row button: handle directly and stop propagation. */
+    if (event->button == GDK_BUTTON_PRIMARY) {
+        BrowserListItem *item = g_object_get_data(G_OBJECT(widget), "browser-item");
+        open_private_browser(window, item);
+    }
+    return TRUE;
+}
+
+static void on_private_clicked(GtkButton *btn, gpointer user_data) {
+    GtkWidget *window = GTK_WIDGET(user_data);
+    BrowserListItem *item = g_object_get_data(G_OBJECT(btn), "browser-item");
+    open_private_browser(window, item);
+}
+
+static void on_manage_window_destroy(GtkWidget *manage_window, gpointer user_data) {
+    GtkWidget *window = GTK_WIDGET(user_data);
+    g_object_set_data(G_OBJECT(window), "manage-window", NULL);
+    if (!GTK_IS_WINDOW(window)) return;
+    AppState *state = g_object_get_data(G_OBJECT(window), "state");
+    app_state_reload(state);
+    reload_browsers(window);
+    gtk_window_set_keep_above(GTK_WINDOW(window), TRUE);
+    gtk_window_present(GTK_WINDOW(window));
+    (void) manage_window;
+}
+
+static gboolean on_manage_window_focus_in(GtkWidget *manage_window, GdkEventFocus *event, gpointer user_data) {
+    (void) manage_window;
+    (void) event;
+    GtkWidget *window = GTK_WIDGET(user_data);
+    if (!GTK_IS_WINDOW(window)) return FALSE;
+    AppState *state = g_object_get_data(G_OBJECT(window), "state");
+    app_state_reload(state);
+    reload_browsers(window);
+    return FALSE;
+}
+
 static void on_manage_clicked(GtkButton *btn, gpointer user_data) {
     (void) btn;
     GtkWidget *window = GTK_WIDGET(user_data);
     AppState *state = g_object_get_data(G_OBJECT(window), "state");
     GtkApplication *app = g_object_get_data(G_OBJECT(window), "app");
-    ui_main_window_show(app, state);
-    gtk_widget_destroy(window);
+
+    GtkWidget *existing = g_object_get_data(G_OBJECT(window), "manage-window");
+    if (existing && GTK_IS_WINDOW(existing)) {
+        gtk_window_present(GTK_WINDOW(existing));
+        return;
+    }
+
+    /* Let manage window sit in front of chooser; chooser stays open. */
+    gtk_window_set_keep_above(GTK_WINDOW(window), FALSE);
+    GtkWidget *main_window = ui_main_window_show(app, state);
+    g_object_set_data(G_OBJECT(window), "manage-window", main_window);
+    g_signal_connect(main_window, "destroy", G_CALLBACK(on_manage_window_destroy), window);
+    g_signal_connect(main_window, "focus-in-event", G_CALLBACK(on_manage_window_focus_in), window);
+    /* After presenting the manage window, explicitly raise it above chooser. */
+    gtk_window_present(GTK_WINDOW(main_window));
 }
 
 static void on_cancel_clicked(GtkButton *btn, gpointer user_data) {
@@ -189,26 +350,69 @@ static gboolean on_window_key_press(GtkWidget *widget, GdkEventKey *event, gpoin
         return FALSE;
     }
 
-    /* Directional navigation between browser rows with Up/Down arrow keys. */
+    /* Keyboard navigation for browser rows and their private buttons. */
     if (focused && g_object_get_data(G_OBJECT(focused), "browser-item")) {
+        GtkWidget *row_button = g_object_get_data(G_OBJECT(focused), "row-button");
+        gboolean on_private = row_button != NULL;
+        GtkWidget *row = on_private ? row_button : focused;
+        GtkWidget *private_btn = g_object_get_data(G_OBJECT(row), "private-button");
+
         GtkWidget *browsers_box = g_object_get_data(G_OBJECT(window), "browsers-box");
         if (browsers_box) {
             GList *children = gtk_container_get_children(GTK_CONTAINER(browsers_box));
-            gint idx = g_list_index(children, focused);
+            gint idx = g_list_index(children, row);
             if (idx >= 0) {
+                gboolean is_tab = (event->keyval == GDK_KEY_Tab || event->keyval == GDK_KEY_KP_Tab ||
+                                   event->keyval == GDK_KEY_ISO_Left_Tab);
+                gboolean shift = (event->state & GDK_SHIFT_MASK) != 0;
+
+                if (is_tab && !shift && !on_private && private_btn) {
+                    gtk_window_set_focus(GTK_WINDOW(window), private_btn);
+                    g_list_free(children);
+                    return TRUE;
+                }
+                if (is_tab && !shift && on_private) {
+                    GList *next = g_list_nth(children, idx + 1);
+                    if (next) gtk_window_set_focus(GTK_WINDOW(window), GTK_WIDGET(next->data));
+                    else gtk_window_set_focus(GTK_WINDOW(window), NULL); /* let GTK move to bottom controls */
+                    g_list_free(children);
+                    return next != NULL;
+                }
+                if (is_tab && shift && on_private) {
+                    gtk_window_set_focus(GTK_WINDOW(window), row);
+                    g_list_free(children);
+                    return TRUE;
+                }
+                if (is_tab && shift && !on_private) {
+                    if (idx > 0) {
+                        GList *prev = g_list_nth(children, idx - 1);
+                        GtkWidget *prev_row = GTK_WIDGET(prev->data);
+                        GtkWidget *prev_private = g_object_get_data(G_OBJECT(prev_row), "private-button");
+                        gtk_window_set_focus(GTK_WINDOW(window), prev_private ? prev_private : prev_row);
+                        g_list_free(children);
+                        return TRUE;
+                    }
+                    g_list_free(children);
+                    return FALSE; /* allow focus to move to URL/previous controls */
+                }
+
                 if (event->keyval == GDK_KEY_Down || event->keyval == GDK_KEY_KP_Down) {
                     GList *next = g_list_nth(children, idx + 1);
                     if (next) {
-                        gtk_window_set_focus(GTK_WINDOW(window), GTK_WIDGET(next->data));
+                        GtkWidget *next_row = GTK_WIDGET(next->data);
+                        GtkWidget *next_private = g_object_get_data(G_OBJECT(next_row), "private-button");
+                        gtk_window_set_focus(GTK_WINDOW(window),
+                                             (on_private && next_private) ? next_private : next_row);
                     }
                     g_list_free(children);
                     return TRUE;
                 } else if (event->keyval == GDK_KEY_Up || event->keyval == GDK_KEY_KP_Up) {
                     if (idx > 0) {
                         GList *prev = g_list_nth(children, idx - 1);
-                        if (prev) {
-                            gtk_window_set_focus(GTK_WINDOW(window), GTK_WIDGET(prev->data));
-                        }
+                        GtkWidget *prev_row = GTK_WIDGET(prev->data);
+                        GtkWidget *prev_private = g_object_get_data(G_OBJECT(prev_row), "private-button");
+                        gtk_window_set_focus(GTK_WINDOW(window),
+                                             (on_private && prev_private) ? prev_private : prev_row);
                     } else if (url_textview) {
                         gtk_window_set_focus(GTK_WINDOW(window), url_textview);
                     }
@@ -228,6 +432,7 @@ static GtkWidget *build_browser_row(GtkWidget *window, const BrowserListItem *it
     gtk_button_set_relief(GTK_BUTTON(event_box), GTK_RELIEF_NONE);
     gtk_style_context_add_class(gtk_widget_get_style_context(event_box), "flat");
     gtk_style_context_add_class(gtk_widget_get_style_context(event_box), "chooser-row");
+    gtk_widget_set_size_request(event_box, -1, CHOOSER_ROW_HEIGHT);
     atk_object_set_name(gtk_widget_get_accessible(event_box), item->display_label);
 
     GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
@@ -235,6 +440,7 @@ static GtkWidget *build_browser_row(GtkWidget *window, const BrowserListItem *it
     gtk_widget_set_margin_end(row, 12);
     gtk_widget_set_margin_top(row, 8);
     gtk_widget_set_margin_bottom(row, 8);
+    gtk_widget_set_valign(row, GTK_ALIGN_CENTER);
 
     GdkPixbuf *pixbuf = icon_resolve_browser_icon(browser_list_item_icon_field(item), 28);
     GtkWidget *icon_img = gtk_image_new_from_pixbuf(pixbuf);
@@ -246,9 +452,32 @@ static GtkWidget *build_browser_row(GtkWidget *window, const BrowserListItem *it
 
     gtk_box_pack_start(GTK_BOX(row), icon_img, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(row), label, TRUE, TRUE, 0);
+
+    GtkWidget *private_btn = NULL;
+    if (item->private_window_argument && *item->private_window_argument) {
+        private_btn = gtk_button_new();
+        gtk_button_set_relief(GTK_BUTTON(private_btn), GTK_RELIEF_NONE);
+        gtk_style_context_add_class(gtk_widget_get_style_context(private_btn), "flat");
+        gtk_style_context_add_class(gtk_widget_get_style_context(private_btn), "icon-button");
+        gtk_style_context_add_class(gtk_widget_get_style_context(private_btn), "icon-button-small");
+        gtk_widget_set_tooltip_text(private_btn, "Open in a private window");
+        atk_object_set_name(gtk_widget_get_accessible(private_btn), "Open in a private window");
+        gtk_widget_set_valign(private_btn, GTK_ALIGN_CENTER);
+        gtk_widget_set_can_focus(private_btn, TRUE);
+        GtkWidget *private_img = gtk_image_new_from_icon_name("view-private-symbolic", GTK_ICON_SIZE_MENU);
+        gtk_container_add(GTK_CONTAINER(private_btn), private_img);
+        g_object_set_data(G_OBJECT(private_btn), "browser-item", (gpointer) item);
+        g_object_set_data(G_OBJECT(private_btn), "row-button", event_box);
+        /* Prevent the row button from activating when the private button is used. */
+        g_signal_connect(private_btn, "button-press-event", G_CALLBACK(on_private_button_press), window);
+        g_signal_connect(private_btn, "clicked", G_CALLBACK(on_private_clicked), window);
+        gtk_box_pack_start(GTK_BOX(row), private_btn, FALSE, FALSE, 0);
+    }
+
     gtk_container_add(GTK_CONTAINER(event_box), row);
 
     g_object_set_data(G_OBJECT(event_box), "browser-item", (gpointer) item);
+    g_object_set_data(G_OBJECT(event_box), "private-button", private_btn);
     g_signal_connect(event_box, "clicked", G_CALLBACK(on_browser_row_click), window);
 
     return event_box;
@@ -320,11 +549,13 @@ GtkWidget *ui_chooser_window_new(GtkApplication *app, AppState *state, const gch
     gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(list_scroller), TRUE);
     GtkWidget *browsers_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, CHOOSER_ROW_SPACING);
     gtk_widget_set_margin_start(browsers_box, 2);
-    gtk_widget_set_margin_end(browsers_box, 2);
+    gtk_widget_set_margin_end(browsers_box, 10); /* space before scrollbar */
     gtk_widget_set_margin_top(browsers_box, 2);
     gtk_widget_set_margin_bottom(browsers_box, 2);
     gtk_container_add(GTK_CONTAINER(list_scroller), browsers_box);
     g_object_set_data(G_OBJECT(window), "browsers-box", browsers_box);
+    g_object_set_data(G_OBJECT(window), "empty-label", empty_label);
+    g_object_set_data(G_OBJECT(window), "list-scroller", list_scroller);
 
     gtk_box_pack_start(GTK_BOX(list_area), empty_label, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(list_area), list_scroller, TRUE, TRUE, 0);
@@ -371,39 +602,10 @@ GtkWidget *ui_chooser_window_new(GtkApplication *app, AppState *state, const gch
     app_state_save(state, NULL);
     g_object_set_data_full(G_OBJECT(window), "browsers-list", visible, (GDestroyNotify) browsers_free_list);
 
-    GtkWidget *first_row = NULL;
-    if (visible->len == 0) {
-        gtk_widget_show(empty_label);
-        gtk_widget_hide(list_scroller);
-    } else {
-        gtk_widget_hide(empty_label);
-        gtk_widget_show(list_scroller);
-        for (guint i = 0; i < visible->len; i++) {
-            BrowserListItem *item = g_ptr_array_index(visible, i);
-            GtkWidget *row = build_browser_row(window, item);
-            if (!first_row) first_row = row;
-            gtk_box_pack_start(GTK_BOX(browsers_box), row, FALSE, FALSE, 0);
-        }
-    }
-    g_object_set_data(G_OBJECT(window), "first-row", first_row);
-
+    reload_browsers(window);
     gtk_widget_show_all(window);
-    if (first_row) {
-        /* Realize first so the inherited font and button styling are measured.
-         * Reserve complete rows rather than clipping the last browser in half. */
-        gint row_min = 0, row_nat = 0;
-        gtk_widget_get_preferred_height(first_row, &row_min, &row_nat);
-        gint row_h = MAX(row_min, row_nat);
-        guint count = MIN(visible->len, BROWSER_ROWS_VISIBLE);
-        gint gaps = count > 1 ? (count - 1) : 0;
-        /* Count row heights + inter-row spacing + container margins (2 top + 2 bottom = 4) + 2 slack */
-        gint height = (row_h * count) + (gaps * CHOOSER_ROW_SPACING) + 4 + 2;
-        gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(list_scroller), height);
-        gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(list_scroller), height);
-    }
-    gtk_widget_set_visible(empty_label, visible->len == 0);
-    gtk_widget_set_visible(list_scroller, visible->len != 0);
-    /* Window opens completely unfocused until the user explicitly uses the keyboard. */
+    /* Recompute height after show_all so preferred sizes are accurate. */
+    reload_browsers(window);
     gtk_window_set_focus(GTK_WINDOW(window), NULL);
 
     return window;

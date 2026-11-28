@@ -129,6 +129,12 @@ static void select_tab(GtkWidget *window, gboolean browsers_selected) {
     }
 }
 
+static void on_window_destroy(GtkWidget *window, gpointer user_data) {
+    AppState *state = user_data;
+    if (state) state->main_window = NULL;
+    (void) window;
+}
+
 static gboolean on_window_focus_in(GtkWidget *window, GdkEventFocus *event, gpointer user_data) {
     (void) event;
     (void) user_data;
@@ -243,6 +249,7 @@ GtkWidget *ui_main_window_show(GtkApplication *app, AppState *state) {
     g_signal_connect(browsers_tab, "toggled", G_CALLBACK(on_browsers_tab_toggled), window);
     g_signal_connect(saved_tab, "toggled", G_CALLBACK(on_saved_tab_toggled), window);
     g_signal_connect(window, "focus-in-event", G_CALLBACK(on_window_focus_in), NULL);
+    g_signal_connect(window, "destroy", G_CALLBACK(on_window_destroy), state);
 
     gchar *data_dir_path = g_path_get_dirname(linker_data_file_path());
     GFile *data_dir = g_file_new_for_path(data_dir_path);

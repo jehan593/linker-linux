@@ -111,6 +111,8 @@ static gchar *generate_css(const NordPalette *p) {
         "min-width: 40px; min-height: 40px; padding: 0; box-shadow: none; transition: background-color 120ms ease; }\n");
     ADD(".icon-button:hover { background-color: %s; background-image: none; }\n", p->surface_container_highest);
     ADD(".icon-button:active { background-color: alpha(%s, 0.35); background-image: none; }\n", p->primary);
+    ADD(".icon-button:focus { box-shadow: inset 0 0 0 2px %s; background-color: alpha(%s, 0.12); background-image: none; outline: none; }\n",
+        p->primary, p->primary);
     ADD(".icon-button:disabled { opacity: 0.4; }\n");
     ADD(".icon-button-small { border-radius: 8px; min-width: 32px; min-height: 32px; }\n");
     ADD(".icon-tint-primary { color: %s; }\n", p->primary);
@@ -135,6 +137,9 @@ static gchar *generate_css(const NordPalette *p) {
     ADD(".chooser-row:hover:focus { background-color: alpha(%s, 0.20); background-image: none; border-color: %s; }\n", p->primary, p->primary);
     ADD(".chooser-row:active { background-color: alpha(%s, 0.30); background-image: none; border-color: %s; }\n", p->primary, p->primary);
     ADD(".chooser-row *, .chooser-row *:focus { outline: none; outline-width: 0; outline-style: none; outline-color: transparent; }\n");
+    ADD(".chooser-row .icon-button:focus, .chooser-row .icon-button:focus:backdrop { "
+        "box-shadow: inset 0 0 0 2px %s; background-color: alpha(%s, 0.12); "
+        "background-image: none; outline: none; }\n", p->primary, p->primary);
     ADD(".url-link, .url-link:backdrop { background-color: transparent; background-image: none; border: none; box-shadow: none; border-radius: 4px; padding: 0; color: %s; }\n", p->primary);
 
     ADD(".card, .card:backdrop { background-color: %s; background-image: none; border: none; border-radius: 12px; box-shadow: none; }\n", p->surface);

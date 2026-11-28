@@ -3,6 +3,7 @@
 #include "ui_widgets.h"
 #include "icon_resolve.h"
 #include "toast.h"
+#include "private_window.h"
 #include <string.h>
 
 #define RESPONSE_LEFT 100 /* Delete (custom) / Reset to defaults (system) */
@@ -92,6 +93,41 @@ static void on_browse_exec_clicked(GtkButton *btn, gpointer user_data) {
     gtk_widget_destroy(chooser);
 }
 
+static void update_private_hint_dialog(GtkWidget *dialog) {
+    GtkWidget *name_entry = g_object_get_data(G_OBJECT(dialog), "name-entry");
+    GtkWidget *target_view = g_object_get_data(G_OBJECT(dialog), "target-view");
+    GtkWidget *private_hint = g_object_get_data(G_OBJECT(dialog), "private-hint");
+    if (!name_entry || !target_view || !private_hint) return;
+    gchar *exec = g_strstrip(ui_textview_get_text(GTK_TEXT_VIEW(target_view)));
+    gchar *name = g_strstrip(g_strdup(gtk_entry_get_text(GTK_ENTRY(name_entry))));
+    gchar *detected = private_window_detect_argument(exec, name);
+    gchar *hint = detected ? g_strdup_printf("Detected default: %s", detected) : g_strdup("Detected: none");
+    gtk_label_set_text(GTK_LABEL(private_hint), hint);
+    g_free(hint);
+    g_free(detected);
+    g_free(exec);
+    g_free(name);
+}
+
+static void on_private_enabled_toggled(GtkToggleButton *btn, gpointer user_data) {
+    GtkWidget *dialog = GTK_WIDGET(user_data);
+    gboolean active = gtk_toggle_button_get_active(btn);
+    GtkWidget *scroll = g_object_get_data(G_OBJECT(dialog), "private-scroll");
+    GtkWidget *view = g_object_get_data(G_OBJECT(dialog), "private-view");
+    if (scroll) gtk_widget_set_sensitive(scroll, active);
+    if (view) gtk_widget_set_sensitive(view, active);
+}
+
+static void on_private_fields_changed(GtkEditable *editable, gpointer user_data) {
+    (void) editable;
+    update_private_hint_dialog(GTK_WIDGET(user_data));
+}
+
+static void on_private_buffer_changed(GtkTextBuffer *buffer, gpointer user_data) {
+    (void) buffer;
+    update_private_hint_dialog(GTK_WIDGET(user_data));
+}
+
 static void response_trampoline_ok(GtkButton *btn, gpointer dialog) {
     (void) btn;
     gtk_dialog_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
@@ -172,11 +208,33 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
     gtk_box_pack_start(GTK_BOX(form), args_scroll, FALSE, FALSE, 0);
     ui_bind_enter(args_view, dialog, GTK_RESPONSE_OK);
     GtkWidget *args_hint = ui_body_small_label_new(
-        "Space-separated, added before the link — e.g. --private-window --new-window. "
+        "Space-separated, added before the link — e.g. --new-window. "
         "Quote arguments that contain spaces.");
     gtk_label_set_line_wrap(GTK_LABEL(args_hint), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(args_hint), 56);
     gtk_box_pack_start(GTK_BOX(form), args_hint, FALSE, FALSE, 0);
+
+    GtkWidget *private_enabled_check = gtk_check_button_new_with_label("Show Private button");
+    gtk_widget_set_margin_top(private_enabled_check, 8);
+    gtk_box_pack_start(GTK_BOX(form), private_enabled_check, FALSE, FALSE, 0);
+
+    gtk_box_pack_start(GTK_BOX(form), ui_label_label_new("Private window argument (optional)"), FALSE, FALSE, 0);
+    GtkWidget *private_scroll, *private_view;
+    private_scroll = ui_outlined_textview_new(&private_view);
+    atk_object_set_name(gtk_widget_get_accessible(private_view), "Private window argument");
+    gtk_widget_set_size_request(private_scroll, -1, 64);
+    gtk_box_pack_start(GTK_BOX(form), private_scroll, FALSE, FALSE, 0);
+    ui_bind_enter(private_view, dialog, GTK_RESPONSE_OK);
+    GtkWidget *private_hint = ui_body_small_label_new("");
+    gtk_label_set_line_wrap(GTK_LABEL(private_hint), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(private_hint), 56);
+    gtk_box_pack_start(GTK_BOX(form), private_hint, FALSE, FALSE, 0);
+    GtkWidget *private_help = ui_body_small_label_new(
+        "Tick to show the Private button. Leave the flag blank to use the detected default, "
+        "or type the browser's own flag — e.g. --incognito, -private-window or --inprivate.");
+    gtk_label_set_line_wrap(GTK_LABEL(private_help), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(private_help), 56);
+    gtk_box_pack_start(GTK_BOX(form), private_help, FALSE, FALSE, 0);
 
     gtk_box_pack_start(GTK_BOX(content), form, FALSE, FALSE, 0);
 
@@ -209,6 +267,12 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
     gtk_entry_set_text(GTK_ENTRY(name_entry), item ? item->display_label : "");
     ui_textview_set_text(GTK_TEXT_VIEW(target_view), item ? browser_list_item_effective_cmdline(item) : "");
     ui_textview_set_text(GTK_TEXT_VIEW(args_view), (item && item->extra_arguments) ? item->extra_arguments : "");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(private_enabled_check), item ? item->private_window_enabled : FALSE);
+    ui_textview_set_text(GTK_TEXT_VIEW(private_view),
+                         (item && item->private_window_argument_override) ? item->private_window_argument_override : "");
+    gtk_widget_set_sensitive(private_scroll, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(private_enabled_check)));
+    gtk_widget_set_sensitive(private_view, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(private_enabled_check)));
+
     gtk_entry_set_activates_default(GTK_ENTRY(name_entry), TRUE);
     gtk_widget_set_can_default(save_btn, TRUE);
     gtk_window_set_default(GTK_WINDOW(dialog), save_btn);
@@ -230,6 +294,19 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
     g_signal_connect(cancel_btn, "clicked", G_CALLBACK(response_trampoline_cancel), dialog);
     if (left_btn) g_signal_connect(left_btn, "clicked", G_CALLBACK(response_trampoline_left), dialog);
 
+    g_object_set_data(G_OBJECT(dialog), "name-entry", name_entry);
+    g_object_set_data(G_OBJECT(dialog), "target-view", target_view);
+    g_object_set_data(G_OBJECT(dialog), "private-check", private_enabled_check);
+    g_object_set_data(G_OBJECT(dialog), "private-scroll", private_scroll);
+    g_object_set_data(G_OBJECT(dialog), "private-view", private_view);
+    g_object_set_data(G_OBJECT(dialog), "private-hint", private_hint);
+
+    g_signal_connect(private_enabled_check, "toggled", G_CALLBACK(on_private_enabled_toggled), dialog);
+    g_signal_connect(name_entry, "changed", G_CALLBACK(on_private_fields_changed), dialog);
+    g_signal_connect(gtk_text_view_get_buffer(GTK_TEXT_VIEW(target_view)), "changed",
+                     G_CALLBACK(on_private_buffer_changed), dialog);
+    update_private_hint_dialog(dialog);
+
     gtk_widget_show_all(dialog);
     gtk_widget_grab_focus(name_entry);
     gtk_editable_select_region(GTK_EDITABLE(name_entry), 0, -1);
@@ -240,10 +317,26 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
         if (response == RESPONSE_LEFT && is_custom_edit &&
             !ui_confirm_delete(GTK_WINDOW(dialog), "Delete browser?",
                                "This removes this browser's custom settings from Linker.")) continue;
+        if (response == RESPONSE_LEFT && !is_add && !is_custom_edit) {
+            /* Reset fields to defaults in-dialog; user can still Save/Cancel. */
+            gtk_entry_set_text(GTK_ENTRY(name_entry), item->system_label ? item->system_label : "");
+            ui_textview_set_text(GTK_TEXT_VIEW(target_view), item->system_exec_cmdline ? item->system_exec_cmdline : "");
+            ui_textview_set_text(GTK_TEXT_VIEW(args_view), item->default_arguments ? item->default_arguments : "");
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(private_enabled_check), FALSE);
+            ui_textview_set_text(GTK_TEXT_VIEW(private_view), "");
+            g_free(ctx.custom_icon_path);
+            ctx.custom_icon_path = NULL;
+            refresh_icon_preview(&ctx);
+            update_private_hint_dialog(dialog);
+            continue;
+        }
         if (response != GTK_RESPONSE_OK || !validate) break;
 
         gchar *exec_trim = g_strstrip(ui_textview_get_text(GTK_TEXT_VIEW(target_view)));
         gchar *name_trim = g_strstrip(g_strdup(gtk_entry_get_text(GTK_ENTRY(name_entry))));
+        gchar *private_trim = g_strstrip(ui_textview_get_text(GTK_TEXT_VIEW(private_view)));
+        gboolean private_enabled = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(private_enabled_check));
+        gchar *detected = private_window_detect_argument(exec_trim, name_trim);
         gboolean ok = TRUE;
         if (!*exec_trim) {
             toast_host_show(dialog_toast_host, "Choose an executable first");
@@ -251,7 +344,12 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
         } else if (!*name_trim) {
             toast_host_show(dialog_toast_host, "Give it a name first");
             ok = FALSE;
+        } else if (private_enabled && !*private_trim && (!detected || !*detected)) {
+            toast_host_show(dialog_toast_host, "Enter a private window flag");
+            ok = FALSE;
         }
+        g_free(detected);
+        g_free(private_trim);
         g_free(exec_trim);
         g_free(name_trim);
         if (ok) break;
@@ -261,6 +359,8 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
         gchar *name_trim = g_strstrip(g_strdup(gtk_entry_get_text(GTK_ENTRY(name_entry))));
         gchar *exec_trim = g_strstrip(ui_textview_get_text(GTK_TEXT_VIEW(target_view)));
         gchar *args_trim = g_strstrip(ui_textview_get_text(GTK_TEXT_VIEW(args_view)));
+        gchar *private_trim = g_strstrip(ui_textview_get_text(GTK_TEXT_VIEW(private_view)));
+        gboolean private_enabled = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(private_enabled_check));
 
         if (is_add) {
             gchar *uuid = g_uuid_string_random();
@@ -273,6 +373,8 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
             pref->custom_executable_path = g_strdup(exec_trim);
             pref->custom_icon_path = ctx.custom_icon_path ? g_strdup(ctx.custom_icon_path) : NULL;
             pref->extra_arguments = *args_trim ? g_strdup(args_trim) : NULL;
+            pref->private_window_argument = *private_trim ? g_strdup(private_trim) : NULL;
+            pref->private_window_enabled = private_enabled ? 1 : 0;
 
             gint max_order = -1;
             for (guint i = 0; i < state->data->browser_prefs->len; i++) {
@@ -305,12 +407,16 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
             pref->custom_icon_path = ctx.custom_icon_path ? g_strdup(ctx.custom_icon_path) : NULL;
             g_free(pref->extra_arguments);
             pref->extra_arguments = *args_trim ? g_strdup(args_trim) : NULL;
+            g_free(pref->private_window_argument);
+            pref->private_window_argument = *private_trim ? g_strdup(private_trim) : NULL;
+            pref->private_window_enabled = private_enabled ? 1 : 0;
         }
         app_state_save(state, dialog_toast_host);
 
         g_free(name_trim);
         g_free(exec_trim);
         g_free(args_trim);
+        g_free(private_trim);
     } else if (response == RESPONSE_LEFT) {
         if (item && is_custom_edit) {
             for (guint i = 0; i < state->data->browser_prefs->len; i++) {
@@ -331,6 +437,9 @@ void ui_edit_browser_dialog_run(GtkWindow *parent, AppState *state,
                 pref->custom_icon_path = NULL;
                 g_free(pref->extra_arguments);
                 pref->extra_arguments = NULL;
+                g_free(pref->private_window_argument);
+                pref->private_window_argument = NULL;
+                pref->private_window_enabled = -1;
             }
         }
         app_state_save(state, dialog_toast_host);
